@@ -2,25 +2,31 @@
 
 namespace App\Http\Controllers;
 
-// use Illuminate\Http\Request;
 use App\Models\Pieza;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class PiezaController extends Controller
 {
-    //
     public function index()
     {
-        $marcas = Pieza::distinct()->pluck('make')->filter()->sort();
-        $modelos = Pieza::distinct()->pluck('model')->filter()->sort();
-        $anos = Pieza::distinct()->pluck('year')->filter()->sort()->values();
-        $categorias = Pieza::distinct()->pluck('category')->filter()->sort();
+        $marcas = Pieza::obtenerMarcas();
+        $categorias = DB::table('repuestos_automotrices')
+            ->select('categoria')
+            ->whereNotNull('categoria')
+            ->where('categoria', '!=', '')
+            ->union(
+                DB::table('kits_repuestos')
+                    ->select('categoria')
+                    ->whereNotNull('categoria')
+                    ->where('categoria', '!=', '')
+            )
+            ->distinct()
+            ->orderBy('categoria')
+            ->pluck('categoria');
 
-        return view('buscador', compact('marcas', 'modelos', 'anos', 'categorias'));
+        return view('buscador', compact('marcas', 'categorias'));
     }
-
-
 
     public function buscarGeneral(Request $request)
     {
@@ -30,62 +36,48 @@ class PiezaController extends Controller
 
         $termino = $request->termino;
 
-        $resultados = Pieza::buscarGeneral($termino)
-            ->orderBy('make')
-            ->orderBy('model')
-            ->orderBy('year')
-            ->get();
+        // Usar la nueva función de búsqueda unificada
+        $resultados = Pieza::buscarEnTodasLasTablas($termino);
 
-        // Agrupar por marca y número de pieza
+        // Agrupar resultados (similar a tu lógica anterior)
         $agrupados = [];
-        
+
         foreach ($resultados as $pieza) {
-            $key = $pieza->Make . '|' . $pieza->part_number . '|' . $pieza->description;
-            
+            $key = $pieza->marca . '|' . $pieza->numero_parte . '|' . $pieza->descripcion;
+
             if (!isset($agrupados[$key])) {
                 $agrupados[$key] = [
-                    'make' => $pieza->Make,
-                    'part_number' => $pieza->part_number,
-                    'description' => $pieza->description,
-                    'part_group' => $pieza->PartGroup,
-                    'category' => $pieza->Category,
-                    'position' => $pieza->Position,
-                    'models' => [], // Ahora agrupamos modelos aquí
-                    'min_quantity' => $pieza->quantity,
-                    'max_quantity' => $pieza->quantity
+                    'marca' => $pieza->marca,
+                    'numero_parte' => $pieza->numero_parte,
+                    'descripcion' => $pieza->descripcion,
+                    'grupo_parte' => $pieza->grupo_parte ?? $pieza->descripcion,
+                    'categoria' => $pieza->categoria,
+                    'posicion' => $pieza->posicion,
+                    'models' => [],
+                    'tipo_motor' => $pieza->tipo_motor,
+                    'desplazamiento' => $pieza->desplazamiento
                 ];
             }
 
             // Agregar modelo y años
-            $modelKey = $pieza->model;
-            
+            $modelKey = $pieza->modelo;
+
             if (!isset($agrupados[$key]['models'][$modelKey])) {
                 $agrupados[$key]['models'][$modelKey] = [
-                    'years' => [],
-                    'min_quantity' => $pieza->quantity,
-                    'max_quantity' => $pieza->quantity
+                    'years' => []
                 ];
             }
 
-            $agrupados[$key]['models'][$modelKey]['years'][] = $pieza->Year;
-            
-            // Actualizar cantidades
-            if ($pieza->quantity < $agrupados[$key]['models'][$modelKey]['min_quantity']) {
-                $agrupados[$key]['models'][$modelKey]['min_quantity'] = $pieza->quantity;
-            }
-            if ($pieza->quantity > $agrupados[$key]['models'][$modelKey]['max_quantity']) {
-                $agrupados[$key]['models'][$modelKey]['max_quantity'] = $pieza->quantity;
-            }
-
-            // Actualizar cantidades generales
-            if ($pieza->quantity < $agrupados[$key]['min_quantity']) {
-                $agrupados[$key]['min_quantity'] = $pieza->quantity;
-            }
-            if ($pieza->quantity > $agrupados[$key]['max_quantity']) {
-                $agrupados[$key]['max_quantity'] = $pieza->quantity;
+            // Procesar rango de años
+            if ($pieza->año_inicial && $pieza->año_final) {
+                for ($año = $pieza->año_inicial; $año <= $pieza->año_final; $año++) {
+                    $agrupados[$key]['models'][$modelKey]['years'][] = $año;
+                }
+            } elseif ($pieza->año_inicial) {
+                $agrupados[$key]['models'][$modelKey]['years'][] = $pieza->año_inicial;
             }
         }
-        
+
         // Procesar los años para cada modelo
         foreach ($agrupados as $key => $grupo) {
             foreach ($grupo['models'] as $model => $data) {
@@ -98,20 +90,20 @@ class PiezaController extends Controller
         return response()->json($resultadosAgrupados);
     }
 
-    // Función helper para procesar rangos de años
+    // Mantener la misma función helper para rangos de años
     private function procesarRangoAnos($years)
     {
         $yearsUnicos = array_unique($years);
         sort($yearsUnicos);
-        
+
         if (count($yearsUnicos) === 1) {
             return ['texto' => (string)$yearsUnicos[0], 'rango' => $yearsUnicos];
         }
-        
+
         $rangos = [];
         $inicio = $yearsUnicos[0];
         $fin = $yearsUnicos[0];
-        
+
         for ($i = 1; $i < count($yearsUnicos); $i++) {
             if ($yearsUnicos[$i] === $fin + 1) {
                 $fin = $yearsUnicos[$i];
@@ -125,88 +117,130 @@ class PiezaController extends Controller
                 $fin = $yearsUnicos[$i];
             }
         }
-        
+
         // Último rango
         if ($inicio === $fin) {
             $rangos[] = ['inicio' => $inicio, 'fin' => $fin, 'texto' => (string)$inicio];
         } else {
             $rangos[] = ['inicio' => $inicio, 'fin' => $fin, 'texto' => $inicio . '-' . $fin];
         }
-        
+
         return ['texto' => implode(', ', array_column($rangos, 'texto')), 'rangos' => $rangos];
     }
 
     public function obtenerDetallesModelo(Request $request)
     {
         $request->validate([
-            'make' => 'required|string',
-            'model' => 'required|string',
-            'part_number' => 'required|string'
+            'marca' => 'required|string',
+            'modelo' => 'required|string',
+            'numero_parte' => 'required|string'
         ]);
 
-        $detalles = Pieza::where('make', $request->make)
-            ->where('model', $request->model)
-            ->where('part_number', $request->part_number)
-            ->orderBy('year')
-            ->get(['year', 'quantity', 'position', 'notes']);
+        // Buscar en repuestos_automotrices
+        $detalles1 = DB::table('repuestos_automotrices')
+            ->where('marca', $request->marca)
+            ->where('modelo', $request->modelo)
+            ->where('numero_parte', $request->numero_parte)
+            ->select('año_inicial', 'año_final', 'posicion', 'tipo_motor', 'desplazamiento');
+
+        // Buscar en kits_repuestos  
+        $detalles2 = DB::table('kits_repuestos')
+            ->where('marca', $request->marca)
+            ->where('modelo', $request->modelo)
+            ->where('numero_parte', $request->numero_parte)
+            ->select('año_inicial', 'año_final', 'tipo_motor', 'desplazamiento');
+
+        $detalles = $detalles1->union($detalles2)->get();
 
         return response()->json($detalles);
     }
 
-    /**
-     * Búsqueda filtrada avanzada
-     */
     public function buscarFiltrado(Request $request)
     {
-        $filtros = $request->only(['make', 'model', 'year', 'category']);
-        
-        $resultados = Pieza::buscarFiltrado($filtros)
-            ->orderBy('part_number')
-            ->orderBy('description')
+        $filtros = $request->only(['marca', 'modelo', 'año', 'categoria']);
+
+        // Buscar en repuestos_automotrices
+        $query1 = DB::table('repuestos_automotrices')
+            ->select(
+                'numero_parte',
+                'grupo_parte as descripcion',
+                'marca',
+                'modelo',
+                'año_inicial',
+                'año_final',
+                'categoria',
+                'posicion'
+            )
+            ->when(isset($filtros['marca']), function ($q) use ($filtros) {
+                $q->where('marca', $filtros['marca']);
+            })
+            ->when(isset($filtros['modelo']), function ($q) use ($filtros) {
+                $q->where('modelo', $filtros['modelo']);
+            })
+            ->when(isset($filtros['año']), function ($q) use ($filtros) {
+                $q->where('año_inicial', '<=', $filtros['año'])
+                    ->where('año_final', '>=', $filtros['año']);
+            })
+            ->when(isset($filtros['categoria']), function ($q) use ($filtros) {
+                $q->where('categoria', $filtros['categoria']);
+            });
+
+        // Buscar en kits_repuestos
+        $query2 = DB::table('kits_repuestos')
+            ->select(
+                'numero_parte',
+                'descripcion',
+                'marca',
+                'modelo',
+                'año_inicial',
+                'año_final',
+                'categoria'
+            )
+            ->when(isset($filtros['marca']), function ($q) use ($filtros) {
+                $q->where('marca', $filtros['marca']);
+            })
+            ->when(isset($filtros['modelo']), function ($q) use ($filtros) {
+                $q->where('modelo', $filtros['modelo']);
+            })
+            ->when(isset($filtros['año']), function ($q) use ($filtros) {
+                $q->where('año_inicial', '<=', $filtros['año'])
+                    ->where('año_final', '>=', $filtros['año']);
+            })
+            ->when(isset($filtros['categoria']), function ($q) use ($filtros) {
+                $q->where('categoria', $filtros['categoria']);
+            });
+
+        $resultados = $query1->union($query2)
+            ->orderBy('numero_parte')
+            ->orderBy('descripcion')
             ->get();
 
         return response()->json($resultados);
     }
 
-
     public function getModelosPorMarca(Request $request)
     {
         $request->validate([
-            'make' => 'required|string'
+            'marca' => 'required|string'
         ]);
 
-        $modelos = Pieza::where('make', $request->make)
-            ->distinct()
-            ->pluck('model')
-            ->filter()
-            ->sort()
-            ->values();
+        $modelos = Pieza::obtenerModelosPorMarca($request->marca);
 
         return response()->json($modelos);
     }
 
-
     public function getAnosPorModelo(Request $request)
     {
         $request->validate([
-            'make' => 'required|string',
-            'model' => 'required|string'
+            'marca' => 'required|string',
+            'modelo' => 'required|string'
         ]);
 
-        $anos = Pieza::where('make', $request->make)
-            ->where('model', $request->model)
-            ->distinct()
-            ->pluck('year')
-            ->filter()
-            ->sort()
-            ->values();
+        $anos = Pieza::obtenerAnosPorModelo($request->marca, $request->modelo);
 
         return response()->json($anos);
     }
 
-    /**
-     * Autocompletado para búsqueda general
-     */
     public function autocompletar(Request $request)
     {
         $request->validate([
@@ -215,9 +249,17 @@ class PiezaController extends Controller
 
         $termino = $request->q;
 
-        $sugerencias = Pieza::where('part_number', 'LIKE', "{$termino}%")
-            ->orWhere('description', 'LIKE', "{$termino}%")
-            ->select('part_number', 'description')
+        $sugerencias1 = DB::table('repuestos_automotrices')
+            ->select('numero_parte', 'grupo_parte as descripcion')
+            ->where('numero_parte', 'LIKE', "{$termino}%")
+            ->orWhere('grupo_parte', 'LIKE', "{$termino}%");
+
+        $sugerencias2 = DB::table('kits_repuestos')
+            ->select('numero_parte', 'descripcion')
+            ->where('numero_parte', 'LIKE', "{$termino}%")
+            ->orWhere('descripcion', 'LIKE', "{$termino}%");
+
+        $sugerencias = $sugerencias1->union($sugerencias2)
             ->distinct()
             ->limit(10)
             ->get();
@@ -225,52 +267,39 @@ class PiezaController extends Controller
         return response()->json($sugerencias);
     }
 
+    // Mantener las funciones de PartGroup si las necesitas
+    public function buscarPorPartGroup(Request $request)
+    {
+        $request->validate([
+            'part_group' => 'required|string'
+        ]);
 
-public function buscarPorPartGroup(Request $request)
-{
-    $request->validate([
-        'part_group' => 'required|string'
-    ]);
+        $partGroup = $request->part_group;
+        $marca = $request->marca ?? null;
 
-    $partGroup = $request->part_group;
+        $resultados = DB::table('repuestos_automotrices')
+            ->where('grupo_parte', $partGroup)
+            ->when($marca, function ($query, $marca) {
+                return $query->where('marca', $marca);
+            })
+            ->orderBy('numero_parte')
+            ->orderBy('marca')
+            ->orderBy('modelo')
+            ->get()
+            ->map(function ($pieza) {
+                return [
+                    'numero_parte' => $pieza->numero_parte,
+                    'descripcion' => $pieza->descripcion,
+                    'grupo_parte' => $pieza->grupo_parte,
+                    'categoria' => $pieza->categoria,
+                    'posicion' => $pieza->posicion,
+                    'marca' => $pieza->marca,
+                    'modelo' => $pieza->modelo,
+                    'año_inicial' => $pieza->año_inicial,
+                    'año_final' => $pieza->año_final
+                ];
+            });
 
-    $resultados = Pieza::where('PartGroup', $partGroup)
-        ->orderBy('part_number')
-        ->orderBy('make')
-        ->orderBy('model')
-        ->orderBy('year')
-        ->get()
-        ->map(function ($pieza) {
-            return [
-                'part_number' => $pieza->part_number,
-                'description' => $pieza->description,
-                'part_group' => $pieza->PartGroup,
-                'category' => $pieza->Category,
-                'position' => $pieza->Position,
-                'make' => $pieza->Make,
-                'model' => $pieza->model,
-                'year' => $pieza->Year,
-                'quantity' => $pieza->quantity
-            ];
-        });
-
-    return response()->json($resultados);
-}
-
-public function obtenerDetallesGrupo(Request $request)
-{
-    $request->validate([
-        'part_number' => 'required|string',
-        'part_group' => 'required|string'
-    ]);
-
-    $detalles = Pieza::where('part_number', $request->part_number)
-        ->where('PartGroup', $request->part_group)
-        ->orderBy('make')
-        ->orderBy('model')
-        ->orderBy('year')
-        ->get(['make', 'model', 'year', 'quantity', 'position', 'notes']);
-
-    return response()->json($detalles);
-}
+        return response()->json($resultados);
+    }
 }

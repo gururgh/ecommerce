@@ -25,6 +25,6 @@ Route::prefix('api')->group(function () {
     Route::get('/anos-por-modelo', [PiezaController::class, 'getAnosPorModelo'])->name('api.anos.por.modelo');
     Route::post('/obtener-detalles', [PiezaController::class, 'obtenerDetallesModelo'])->name('api.obtener.detalles');
     Route::post('/buscar-partgroup', [PiezaController::class, 'buscarPorPartGroup'])->name('api.buscar.partgroup');
-    Route::post('/buscar-partgroup', [PiezaController::class, 'buscarPorPartGroup'])->name('api.buscar.partgroup');
+    // Route::post('/buscar-partgroup', [PiezaController::class, 'buscarPorPartGroup'])->name('api.buscar.partgroup');
     Route::post('/obtener-detalles-grupo', [PiezaController::class, 'obtenerDetallesGrupo'])->name('api.obtener.detalles.grupo');
 });
